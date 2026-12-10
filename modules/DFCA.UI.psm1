@@ -1,31 +1,29 @@
-<#
+﻿<#
 .SYNOPSIS
-    DFCA UI module — fzf integration, placeholder resolution, and clipboard.
-.DESCRIPTION
-    Handles the interactive fzf selector with a split-pane preview window,
-    prompts the user for {{placeholder}} values, and copies the final command
-    to the system clipboard.
+    DFCA UI module — safe fzf integration, smart/secret placeholders, and cross-platform clipboard.
 #>
 
+$script:Separator = [char]0x2502  # │
 
-# ── Constants ─────────────────────────────────────────────────
-$script:Separator = '│'
-
-# ── Public Functions ──────────────────────────────────────────
+# ── fzf Selector ──────────────────────────────────────────────
 
 function Invoke-DFCASelector {
     <#
     .SYNOPSIS
-        Presents snippets in fzf with a professional split-pane preview.
-    .PARAMETER Snippets
-        Array of snippet PSCustomObjects (from Get-DFCASnippets).
+        Presents snippets in fzf with a safe index-based preview, searchable tags,
+        and action keybindings.
     .OUTPUTS
-        [PSCustomObject] The selected snippet, or $null if cancelled.
+        [PSCustomObject] @{ Action = 'copy'|'exec'|'edit'|'delete'|'new'; Snippet = <snippet> }
+        or $null if cancelled.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [PSCustomObject[]]$Snippets
+        [PSCustomObject[]]$Snippets,
+
+        [string]$InitialQuery = '',
+
+        [switch]$SelectOnly
     )
 
     if ($Snippets.Count -eq 0) {
@@ -33,195 +31,361 @@ function Invoke-DFCASelector {
         return $null
     }
 
-    # Build display lines with a hidden index prefix (TAB-delimited for reliability)
-    $lines = [System.Collections.Generic.List[string]]::new()
-    $sep   = [char]0x2502  # │ for visual display
+    $esc   = [char]27
+    $dim   = "$esc[90m"
+    $reset = "$esc[0m"
+    $sep   = $script:Separator
 
+    # Build display lines: "IDX\t[Category] Name │ Command  #tags"
+    $lines = [System.Collections.Generic.List[string]]::new()
     for ($i = 0; $i -lt $Snippets.Count; $i++) {
         $s = $Snippets[$i]
-        # Format: "IDX\t[Category] Name │ Command"  (TAB separates hidden index)
-        $line = "$i`t[$($s.Category)] $($s.Name) $sep $($s.Command)"
+        $lock = if ($s.IsSecret) { '🔒 ' } else { '' }
+        $tagPart = if (-not [string]::IsNullOrWhiteSpace($s.Tags)) { "  ${dim}#$($s.Tags)${reset}" } else { '' }
+        # Strip any embedded newlines from single-line fzf display
+        $cmdOneLine = ($s.Command -replace '[\r\n]+', ' ')
+        $line = "$i`t[$($s.Category)] ${lock}$($s.Name) $sep $cmdOneLine$tagPart"
         $lines.Add($line)
     }
 
-    # Build a temp file for the preview script so fzf --preview can call it
-    $previewScript = New-TemporaryFile
-    $previewScript = Rename-Item -Path $previewScript.FullName -NewName ($previewScript.Name + '.ps1') -PassThru
-
-    # The preview script receives the selected line and extracts details
-    $previewCode = @'
-param($line)
-# Split on TAB first to skip the index
-$tabParts = $line -split "`t", 2
-$display = if ($tabParts.Length -gt 1) { $tabParts[1] } else { $tabParts[0] }
-
-$sep = [char]0x2502   # │
-$parts = $display -split [regex]::Escape($sep), 2
-
-$header = $parts[0].Trim()
-$cmd    = if ($parts.Length -gt 1) { $parts[1].Trim() } else { '—' }
-
-# Extract category and name from "[Category] Name"
-if ($header -match '^\[(.+?)\]\s*(.+)$') {
-    $cat  = $Matches[1].Trim()
-    $name = $Matches[2].Trim()
-} else {
-    $cat  = '—'
-    $name = $header
-}
-
-Write-Host ""
-Write-Host "  ╔══════════════════════════════════════╗" -ForegroundColor DarkCyan
-Write-Host "  ║        DFCA — Command Preview        ║" -ForegroundColor DarkCyan
-Write-Host "  ╚══════════════════════════════════════╝" -ForegroundColor DarkCyan
-Write-Host ""
-Write-Host "  Category : " -NoNewline -ForegroundColor DarkGray
-Write-Host "$cat" -ForegroundColor Yellow
-Write-Host "  Name     : " -NoNewline -ForegroundColor DarkGray
-Write-Host "$name" -ForegroundColor Green
-Write-Host ""
-Write-Host "  ── Command ──────────────────────────" -ForegroundColor DarkCyan
-Write-Host ""
-Write-Host "  $cmd" -ForegroundColor White
-Write-Host ""
-'@
-
-    Set-Content -Path $previewScript.FullName -Value $previewCode -Encoding utf8
-
-    # Pipe lines into fzf — TAB delimiter, hide the index column (field 1)
-    $previewCmd = "pwsh -NoProfile -File `"$($previewScript.FullName)`" {}"
+    # Write JSON snapshot for the static preview script (never pass raw commands on CLI)
+    $snapshotPath = Join-Path ([System.IO.Path]::GetTempPath()) "dfca-snap-$([guid]::NewGuid().ToString('N')).json"
+    $previewScript = Join-Path $PSScriptRoot 'DFCA.Preview.ps1'
 
     try {
-        $selected = $lines | fzf `
-            --ansi `
-            --height=80% `
-            --layout=reverse `
-            --border=rounded `
-            --delimiter="`t" `
-            --with-nth='2..' `
-            --prompt='🔍 DFCA > ' `
-            --header='  ↑↓ Navigate  │  Enter Select  │  Esc Cancel' `
-            --header-first `
-            --preview=$previewCmd `
-            --preview-window='right:50%:wrap:border-left' `
-            --color='fg:#c0caf5,bg:#1a1b26,hl:#7aa2f7,fg+:#c0caf5,bg+:#292e42,hl+:#7dcfff,info:#7aa2f7,prompt:#f7768e,pointer:#ff9e64,marker:#9ece6a,spinner:#bb9af7,header:#565f89,border:#3b4261'
+        $json = ConvertTo-Json -InputObject @($Snippets) -Depth 4 -Compress
+        Set-Content -Path $snapshotPath -Value $json -Encoding utf8 -ErrorAction Stop
 
-        if ([string]::IsNullOrWhiteSpace($selected)) {
-            Write-Host "`n[DFCA] Selection cancelled." -ForegroundColor DarkGray
-            return $null
+        $previewCmd = "pwsh -NoProfile -File `"$previewScript`" -Index {1} -SnapshotPath `"$snapshotPath`""
+
+        $fzfArgs = [System.Collections.Generic.List[string]]::new()
+        $fzfArgs.Add('--ansi')
+        $fzfArgs.Add('--height=80%')
+        $fzfArgs.Add('--layout=reverse')
+        $fzfArgs.Add('--border=rounded')
+        $fzfArgs.Add("--delimiter=`t")
+        $fzfArgs.Add('--with-nth=2..')
+        $fzfArgs.Add('--prompt=🔍 DFCA > ')
+        $fzfArgs.Add('--header-first')
+        $fzfArgs.Add("--preview=$previewCmd")
+        $fzfArgs.Add('--preview-window=right:50%:wrap:border-left')
+        $fzfArgs.Add('--color=fg:#c0caf5,bg:#1a1b26,hl:#7aa2f7,fg+:#c0caf5,bg+:#292e42,hl+:#7dcfff,info:#7aa2f7,prompt:#f7768e,pointer:#ff9e64,marker:#9ece6a,spinner:#bb9af7,header:#565f89,border:#3b4261')
+
+        if (-not [string]::IsNullOrWhiteSpace($InitialQuery)) {
+            $fzfArgs.Add("--query=$InitialQuery")
         }
 
-        # Extract the index from before the TAB
-        $idx = ($selected -split "`t")[0].Trim()
-
-        if ($idx -match '^\d+$') {
-            return $Snippets[[int]$idx]
+        if ($SelectOnly) {
+            $fzfArgs.Add("--header=  ↑↓ Navigate  $sep  Enter Select  $sep  Esc Cancel")
         }
         else {
-            Write-Warning "[DFCA] Could not parse selection: '$selected'"
+            $fzfArgs.Add('--expect=ctrl-x,ctrl-e,ctrl-d,ctrl-n')
+            $fzfArgs.Add("--header=  Enter Copy $sep ^X Exec $sep ^E Edit $sep ^D Del $sep ^N New $sep Esc Quit")
+        }
+
+        $rawOutput = @($lines | & fzf @fzfArgs)
+
+        if ($rawOutput.Count -eq 0) {
             return $null
         }
+
+        if ($SelectOnly) {
+            $selectedLine = $rawOutput[0]
+            if ([string]::IsNullOrWhiteSpace($selectedLine)) { return $null }
+            $idx = ($selectedLine -split "`t")[0].Trim()
+            if ($idx -match '^\d+$') {
+                return [PSCustomObject]@{
+                    Action  = 'select'
+                    Snippet = $Snippets[[int]$idx]
+                }
+            }
+            return $null
+        }
+
+        # With --expect: line 0 is key pressed ('' for Enter), line 1 is selected item
+        $keyPressed   = $rawOutput[0].Trim().ToLower()
+        $selectedLine = if ($rawOutput.Count -gt 1) { $rawOutput[1] } else { '' }
+
+        $action = switch ($keyPressed) {
+            'ctrl-x' { 'exec' }
+            'ctrl-e' { 'edit' }
+            'ctrl-d' { 'delete' }
+            'ctrl-n' { 'new' }
+            default  { 'copy' }
+        }
+
+        if ($action -eq 'new') {
+            return [PSCustomObject]@{
+                Action  = 'new'
+                Snippet = $null
+            }
+        }
+
+        if ([string]::IsNullOrWhiteSpace($selectedLine)) {
+            return $null
+        }
+
+        $idx = ($selectedLine -split "`t")[0].Trim()
+        if ($idx -match '^\d+$') {
+            return [PSCustomObject]@{
+                Action  = $action
+                Snippet = $Snippets[[int]$idx]
+            }
+        }
+
+        Write-Warning "[DFCA] Could not parse selection: '$selectedLine'"
+        return $null
     }
     catch {
         Write-Error "[DFCA] fzf encountered an error: $_"
         return $null
     }
     finally {
-        Remove-Item -Path $previewScript.FullName -Force -ErrorAction SilentlyContinue
+        if (Test-Path $snapshotPath) {
+            Remove-Item -Path $snapshotPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# ── Smart & Secret-Aware Placeholders ─────────────────────────
+
+function ConvertFrom-DFCAPlaceholderToken {
+    <#
+    .SYNOPSIS
+        Parses a placeholder token inner string into Name, Default, Choices, and IsSecret.
+    .EXAMPLE
+        ConvertFrom-DFCAPlaceholderToken -Inner 'port:8080'
+        ConvertFrom-DFCAPlaceholderToken -Inner 'env|dev,staging,prod'
+        ConvertFrom-DFCAPlaceholderToken -Inner 'secret:api_token'
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Inner
+    )
+
+    $work     = $Inner.Trim()
+    $isSecret = $false
+    $default  = $null
+    $choices  = @()
+
+    if ($work -match '^(?i)secret:(.+)$') {
+        $isSecret = $true
+        $work = $Matches[1].Trim()
+    }
+
+    if ($work -match '^([^|:]+)\|(.+)$') {
+        $name    = $Matches[1].Trim()
+        $choices = @($Matches[2] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    }
+    elseif ($work -match '^([^:]+):(.*)$') {
+        $name    = $Matches[1].Trim()
+        $default = $Matches[2]
+    }
+    else {
+        $name = $work
+    }
+
+    if (-not $isSecret -and $name -match '(?i)(password|passwd|secret|token|api_?key|private_?key)') {
+        $isSecret = $true
+    }
+
+    return [PSCustomObject]@{
+        Raw      = "{{$Inner}}"
+        Name     = $name
+        Default  = $default
+        Choices  = $choices
+        IsSecret = $isSecret
     }
 }
 
 function Resolve-DFCAPlaceholders {
     <#
     .SYNOPSIS
-        Finds all {{placeholder}} tokens in a command and prompts the user for values.
-    .PARAMETER Command
-        The raw command string containing {{placeholder}} tokens.
+        Finds all {{placeholder}} tokens in a command, prompts the user (supporting defaults,
+        choices, and masked secret inputs), and returns resolved + masked command strings.
     .OUTPUTS
-        [string] The command with all placeholders replaced.
-    .EXAMPLE
-        $resolved = Resolve-DFCAPlaceholders -Command "docker run -it {{image}}"
+        [PSCustomObject] @{ Command = <string>; MaskedCommand = <string>; HasSecrets = <bool> }
     #>
     [CmdletBinding()]
-    [OutputType([string])]
     param(
         [Parameter(Mandatory)]
-        [string]$Command
+        [string]$Command,
+
+        [hashtable]$Values = @{},
+
+        [switch]$Quiet
     )
 
-    $pattern = '\{\{(\w+)\}\}'
+    $pattern = '\{\{([^{}]+)\}\}'
     $matches = [regex]::Matches($Command, $pattern)
 
     if ($matches.Count -eq 0) {
-        Write-Verbose "[DFCA] No placeholders found in command."
-        return $Command
+        return [PSCustomObject]@{
+            Command       = $Command
+            MaskedCommand = $Command
+            HasSecrets    = $false
+        }
     }
 
-    # Deduplicate placeholders while preserving order
+    # Deduplicate tokens while preserving order
     $seen   = [System.Collections.Generic.HashSet[string]]::new()
-    $unique = [System.Collections.Generic.List[string]]::new()
+    $tokens = [System.Collections.Generic.List[PSCustomObject]]::new()
 
     foreach ($m in $matches) {
-        $placeholder = $m.Groups[1].Value
-        if ($seen.Add($placeholder)) {
-            $unique.Add($placeholder)
+        $rawToken = $m.Value
+        if ($seen.Add($rawToken)) {
+            $tokens.Add((ConvertFrom-DFCAPlaceholderToken -Inner $m.Groups[1].Value))
         }
     }
 
-    Write-Host ""
-    Write-Host "  ╔══════════════════════════════════════╗" -ForegroundColor DarkCyan
-    Write-Host "  ║      Fill in the placeholders        ║" -ForegroundColor DarkCyan
-    Write-Host "  ╚══════════════════════════════════════╝" -ForegroundColor DarkCyan
-    Write-Host ""
+    if (-not $Quiet -and $Values.Count -eq 0) {
+        Write-Host ""
+        Write-Host "  ╔══════════════════════════════════════╗" -ForegroundColor DarkCyan
+        Write-Host "  ║      Fill in the placeholders        ║" -ForegroundColor DarkCyan
+        Write-Host "  ╚══════════════════════════════════════╝" -ForegroundColor DarkCyan
+        Write-Host ""
+    }
 
-    $result = $Command
-    foreach ($placeholder in $unique) {
-        $promptText = "  ▸ {{$placeholder}}: "
-        Write-Host $promptText -NoNewline -ForegroundColor Yellow
-        $value = Read-Host
+    $resolved   = $Command
+    $masked     = $Command
+    $hasSecrets = $false
 
-        if ([string]::IsNullOrWhiteSpace($value)) {
-            Write-Warning "  ⚠ Empty value for {{$placeholder}}, keeping placeholder."
+    foreach ($tok in $tokens) {
+        $val = $null
+
+        if ($Values.ContainsKey($tok.Name)) {
+            $val = [string]$Values[$tok.Name]
+        }
+        elseif ($Values.ContainsKey($tok.Raw)) {
+            $val = [string]$Values[$tok.Raw]
+        }
+        elseif ($tok.IsSecret) {
+            Write-Host "  🔒 $($tok.Name) (secret): " -NoNewline -ForegroundColor Magenta
+            $secStr = Read-Host -AsSecureString
+            $val = [System.Net.NetworkCredential]::new('', $secStr).Password
+            if ($secStr) { $secStr.Dispose() }
+        }
+        elseif ($tok.Choices.Count -gt 0) {
+            $choiceLabels = for ($c = 0; $c -lt $tok.Choices.Count; $c++) {
+                "[$($c + 1)] $($tok.Choices[$c])"
+            }
+            Write-Host "  ▸ $($tok.Name) " -NoNewline -ForegroundColor Yellow
+            Write-Host "($($choiceLabels -join '  ')) [1]: " -NoNewline -ForegroundColor DarkGray
+            $inputVal = Read-Host
+            if ([string]::IsNullOrWhiteSpace($inputVal)) {
+                $val = $tok.Choices[0]
+            }
+            elseif ($inputVal -match '^\d+$' -and [int]$inputVal -ge 1 -and [int]$inputVal -le $tok.Choices.Count) {
+                $val = $tok.Choices[[int]$inputVal - 1]
+            }
+            else {
+                $val = $inputVal
+            }
+        }
+        elseif ($null -ne $tok.Default) {
+            Write-Host "  ▸ $($tok.Name) " -NoNewline -ForegroundColor Yellow
+            Write-Host "(default: $($tok.Default)): " -NoNewline -ForegroundColor DarkGray
+            $inputVal = Read-Host
+            $val = if ([string]::IsNullOrWhiteSpace($inputVal)) { $tok.Default } else { $inputVal }
         }
         else {
-            $result = $result -replace [regex]::Escape("{{$placeholder}}"), $value
+            Write-Host "  ▸ $($tok.Name): " -NoNewline -ForegroundColor Yellow
+            $val = Read-Host
+        }
+
+        if ($tok.IsSecret) {
+            $hasSecrets = $true
+        }
+
+        if ([string]::IsNullOrEmpty($val)) {
+            if (-not $Quiet) {
+                Write-Warning "  ⚠ Empty value for $($tok.Raw), keeping placeholder."
+            }
+        }
+        else {
+            # Literal string replacement — prevents '$' in $val from being treated as regex group
+            $resolved = $resolved.Replace($tok.Raw, $val)
+            $maskVal  = if ($tok.IsSecret) { '********' } else { $val }
+            $masked   = $masked.Replace($tok.Raw, $maskVal)
         }
     }
 
-    return $result
+    return [PSCustomObject]@{
+        Command       = $resolved
+        MaskedCommand = $masked
+        HasSecrets    = $hasSecrets
+    }
 }
+
+# ── Cross-Platform Clipboard ──────────────────────────────────
 
 function Copy-DFCAToClipboard {
     <#
     .SYNOPSIS
-        Copies the final assembled command to the system clipboard and confirms.
-    .PARAMETER Command
-        The fully-resolved command string.
-    .EXAMPLE
-        Copy-DFCAToClipboard -Command "docker run -it --rm ubuntu /bin/bash"
+        Copies the resolved command to the system clipboard, displays a masked or plain confirmation,
+        and optionally schedules a clipboard auto-clear timer for secrets.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string]$Command
+        [string]$Command,
+
+        [string]$DisplayCommand = '',
+
+        [int]$AutoClearSeconds = 0,
+
+        [switch]$Quiet
     )
 
-    try {
-        Set-Clipboard -Value $Command -ErrorAction Stop
+    $shown = if (-not [string]::IsNullOrEmpty($DisplayCommand)) { $DisplayCommand } else { $Command }
+    $copied = $false
 
-        Write-Host ""
-        Write-Host "  ╔══════════════════════════════════════╗" -ForegroundColor Green
-        Write-Host "  ║     ✅ Copied to clipboard!          ║" -ForegroundColor Green
-        Write-Host "  ╚══════════════════════════════════════╝" -ForegroundColor Green
-        Write-Host ""
-        Write-Host "  $Command" -ForegroundColor White
-        Write-Host ""
+    try {
+        if ($IsWindows -or ($PSVersionTable.PSEdition -eq 'Desktop') -or (Get-Command Set-Clipboard -ErrorAction SilentlyContinue)) {
+            Set-Clipboard -Value $Command -ErrorAction Stop
+            $copied = $true
+        }
+        elseif ($IsMacOS -and (Get-Command pbcopy -ErrorAction SilentlyContinue)) {
+            $Command | & pbcopy
+            $copied = $true
+        }
+        elseif (Get-Command wl-copy -ErrorAction SilentlyContinue) {
+            $Command | & wl-copy
+            $copied = $true
+        }
+        elseif (Get-Command xclip -ErrorAction SilentlyContinue) {
+            $Command | & xclip -selection clipboard
+            $copied = $true
+        }
+        elseif (Get-Command xsel -ErrorAction SilentlyContinue) {
+            $Command | & xsel --clipboard --input
+            $copied = $true
+        }
     }
     catch {
         Write-Warning "[DFCA] Could not copy to clipboard: $_"
+    }
+
+    if ($copied -and $AutoClearSeconds -gt 0 -and (Get-Command Start-DFCAClipboardClearTimer -ErrorAction SilentlyContinue)) {
+        Start-DFCAClipboardClearTimer -ExpectedValue $Command -DelaySeconds $AutoClearSeconds
+    }
+
+    if ($Quiet) { return }
+
+    if ($copied) {
+        Write-Host ""
+        Write-Host "  ✅ Copied to clipboard!" -ForegroundColor Green
+        Write-Host "  $shown" -ForegroundColor White
+        if ($AutoClearSeconds -gt 0) {
+            Write-Host "  🔒 Secret detected — clipboard will auto-clear in ${AutoClearSeconds}s." -ForegroundColor Magenta
+        }
+        Write-Host ""
+    }
+    else {
         Write-Host ""
         Write-Host "  ── Your command ─────────────────────" -ForegroundColor DarkCyan
-        Write-Host "  $Command" -ForegroundColor White
+        Write-Host "  $shown" -ForegroundColor White
         Write-Host ""
     }
 }
@@ -229,6 +393,7 @@ function Copy-DFCAToClipboard {
 # ── Module Export ─────────────────────────────────────────────
 Export-ModuleMember -Function @(
     'Invoke-DFCASelector'
+    'ConvertFrom-DFCAPlaceholderToken'
     'Resolve-DFCAPlaceholders'
     'Copy-DFCAToClipboard'
 )

@@ -11,253 +11,249 @@
 
 # Don't Forget Commands Again
 
-**A local-first CLI tool to search, save, and inject complex commands instantly.**
-
-> [!WARNING]
-> **Windows Only** (for now). Linux/macOS support is planned for v2.
-
+**Search, fill, and inject complex CLI commands in under 2 seconds — 100% local, zero cloud, security-hardened.**
 
 *Created by [Amine Jameli](https://github.com/aminejameli)*
 
+[![Version](https://img.shields.io/badge/version-2.0.0-00bcd4?style=for-the-badge)](#)
 [![PowerShell](https://img.shields.io/badge/PowerShell-7.0+-5391FE?style=for-the-badge&logo=powershell&logoColor=white)](https://github.com/PowerShell/PowerShell)
-[![fzf](https://img.shields.io/badge/fzf-required-green?style=for-the-badge)](https://github.com/junegunn/fzf)
+[![fzf](https://img.shields.io/badge/fzf-required-2ea44f?style=for-the-badge)](https://github.com/junegunn/fzf)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=for-the-badge)](LICENSE)
 
-[Installation](#-installation) •
-[Usage](#-usage) •
-[Commands](#-commands) •
-[Snippets](#-snippet-format) •
-[Project Structure](#-project-structure)
+[Quick Start](#-30-second-quick-start) •
+[How It Looks](#-how-it-looks) •
+[Keybindings](#-keybindings--workflows) •
+[Smart Placeholders](#-smart-placeholders) •
+[Security](#-security--data-protection) •
+[CLI Reference](#-cli-reference)
 
 </div>
 
 ---
 
-## 🎯 The Problem
+## 🎯 Why DFCA?
 
-You use dozens of complex commands daily — Docker, Kubernetes, Git, SSH, DevOps pipelines — but you can never remember the exact syntax when you need it.
-
-**DFCA solves this.** Save once, search instantly, inject anywhere.
-
----
-
-## ✨ Features
-
-| Feature | Description |
-|---------|-------------|
-| 🔍 **Fuzzy Search** | Find any command instantly with [fzf](https://github.com/junegunn/fzf) |
-| 💾 **Save from CLI** | Add commands without editing files — inline or interactive |
-| 📋 **Clipboard Injection** | Selected commands are copied to clipboard, ready to paste |
-| 🏷️ **Categories & Tags** | Organize commands by category and searchable tags |
-| 🔧 **Placeholders** | Use `{{variable}}` tokens — DFCA prompts you to fill them |
-| 👁️ **Live Preview** | See full command details in a split-pane preview window |
-| 🌐 **Works Everywhere** | PowerShell, CMD — type `dfca` from any terminal |
-| 📦 **100% Local** | No cloud, no accounts. Your data stays on your machine |
+Every developer keeps re-Googling the same `docker`, `git`, `ssh`, `kubectl`, or `netstat` one-liners.
+**DFCA** turns your terminal into an instant, fuzzy-searchable command library with **direct prompt injection**, **smart placeholders**, and **built-in secret protection**.
 
 ---
 
-## 📦 Installation
+## 👀 How It Looks
 
-### Prerequisites
+```text
+╭───────────────────────────────────────────────────────────────────────────────────╮
+│   Enter Copy │ ^X Exec │ ^E Edit │ ^D Del │ ^N New │ Esc Quit                     │
+│ 🔍 DFCA > docker                                                                  │
+│   4/12 ──────────────────────────────────┬─────────────────────────────────────── │
+│ > [docker] Shell into container │ ...    │  ╔══════════════════════════════════╗  │
+│   [docker] Follow logs │ docker ...      │  ║     DFCA — Command Preview       ║  │
+│   [ssh] 🔒 Prod Bastion │ ssh ...        │  ╚══════════════════════════════════╝  │
+│   [git] Undo last commit │ git ...       │                                        │
+│                                          │  Category : docker                     │
+│                                          │  Name     : Shell into container       │
+│                                          │  Source   : snippets.yaml              │
+│                                          │  Tags     : docker, exec, bash         │
+│                                          │                                        │
+│                                          │  ── Command ─────────────────────────  │
+│                                          │  docker exec -it {{container}} /bin/sh │
+╰──────────────────────────────────────────┴────────────────────────────────────────╯
+```
 
-| Tool | Install |
-|------|---------|
-| **PowerShell 7+** | `winget install Microsoft.PowerShell` |
-| **fzf** | `winget install junegunn.fzf` |
+---
 
-### Install DFCA
+## ⚡ 30-Second Quick Start
+
+### 1. Prerequisites
+
+| Tool | Windows | macOS | Linux (Debian/Ubuntu) |
+|------|---------|-------|-----------------------|
+| **PowerShell 7+** | `winget install Microsoft.PowerShell` | `brew install powershell` | `sudo apt install powershell` |
+| **fzf** | `winget install junegunn.fzf` | `brew install fzf` | `sudo apt install fzf` |
+
+### 2. Install
 
 ```powershell
 git clone https://github.com/aminejameli/never-forget-cmd-again.git
 cd never-forget-cmd-again
-pwsh -File install.ps1
+pwsh -File install.ps1 -InstallProfileHook
 ```
 
-That's it. Open a **new terminal** and type `dfca`.
+> [!TIP]
+> The `-InstallProfileHook` flag enables **`Ctrl+G` prompt injection** in PowerShell (optional — you can also enable it anytime later with `dfca --init-shell`).
+
+### 3. Use It Anywhere
+
+Open a **new terminal** and either:
+* Type **`dfca`** (or `dfca docker`) to search and copy/run a command.
+* Press <kbd>Ctrl</kbd>+<kbd>G</kbd> right at your PowerShell prompt to **inject a command directly into your command line** without executing it!
+
+---
+
+## ⌨️ Keybindings & Workflows
+
+Everything happens inside one unified TUI — no memorizing extra subcommands:
+
+| Shortcut | Action | What Happens |
+|----------|--------|--------------|
+| <kbd>Ctrl</kbd>+<kbd>G</kbd> *(in PowerShell)* | **Prompt Inject** | Opens DFCA using your current input as query, then inserts the resolved command into your prompt |
+| <kbd>Enter</kbd> *(in fzf)* | **Copy** | Resolves placeholders and copies to clipboard (auto-clears in 30s if secret) |
+| <kbd>Ctrl</kbd>+<kbd>X</kbd> *(in fzf)* | **Execute** | Resolves placeholders and asks `[y/N]` before running |
+| <kbd>Ctrl</kbd>+<kbd>E</kbd> *(in fzf)* | **Edit** | Opens the selected snippet's YAML pack in `$EDITOR` / VS Code |
+| <kbd>Ctrl</kbd>+<kbd>D</kbd> *(in fzf)* | **Delete** | Prompts for confirmation and removes the snippet atomically |
+| <kbd>Ctrl</kbd>+<kbd>N</kbd> *(in fzf)* | **New** | Launches interactive save to add a new snippet |
+| <kbd>Esc</kbd> *(in fzf)* | **Cancel** | Exits cleanly |
+
+### Everyday Shortcuts
+
+```powershell
+dfca                    # Search all snippets (sorted by frecency: most & recently used first)
+dfca docker             # Pre-fill search with "docker"
+dfca -cat git           # Filter to the "git" category
+dfca --save-last        # Save the previous command from your shell history
+dfca --save --vault     # Save a sensitive command into the encrypted vault
+```
+
+---
+
+## 🔧 Smart Placeholders
+
+Add dynamic tokens anywhere inside a saved command. DFCA prompts you automatically when you select it:
+
+| Syntax | Type | Example Prompt |
+|--------|------|----------------|
+| `{{container}}` | **Standard** | `▸ container: my-api` |
+| `{{port:8080}}` | **Default value** | `▸ port (default: 8080):` *(press Enter to accept `8080`)* |
+| `{{env\|dev,staging,prod}}` | **Choice menu** | `▸ env ([1] dev  [2] staging  [3] prod) [1]:` |
+| `{{secret:api_token}}` | **Secret** | `🔒 api_token (secret): ********` *(masked input, masked output, 30s clipboard auto-clear)* |
 
 > [!NOTE]
-> The installer copies DFCA to `~/.config/dfca/` and adds it to your PATH permanently.
-> Works in both **PowerShell** and **CMD** out of the box.
+> Any placeholder whose name contains `password`, `passwd`, `secret`, `token`, or `api_key` is **automatically** treated as a secret — even without the `secret:` prefix.
 
 ---
 
-## 🚀 Usage
+## 🔒 Security & Data Protection
 
-### Search & Select (Default)
+Commands often touch production servers, tokens, and internal infrastructure. DFCA v2 is designed to keep your data safe by default:
 
-Just type `dfca` — the fuzzy finder launches with all your saved commands:
-
-```
-dfca
-```
-
-- **↑↓** Navigate through commands
-- **Type** to fuzzy-search by name, category, or tags
-- **Enter** to select → fills placeholders → copies to clipboard
-- **Esc** to cancel
-
-### Save a Command
-
-#### Inline (one-liner)
-
-```powershell
-dfca --save -c "docker exec -it {{container}} /bin/bash" -n "Shell into container" -cat "docker" -t "docker,exec,bash" -d "Open an interactive bash shell inside a running container"
-```
-
-#### Interactive (guided prompts)
-
-```powershell
-dfca --save
-```
-
-DFCA will walk you through each field:
-
-```
-  ▸ Command (required): docker logs -f --tail 100 {{container}}
-  ▸ Name (required): Follow container logs
-  ▸ Category (default: general): docker
-  ▸ Tags (comma-separated): docker, logs, debug
-  ▸ Description (optional): Stream the last 100 lines of container logs
-```
-
-### List All Snippets
-
-```powershell
-dfca --list
-```
-
-Prints a formatted, color-coded table of all saved commands.
-
-### Remove a Snippet
-
-```powershell
-dfca --remove
-```
-
-Opens the fzf selector — pick a snippet, confirm with `yes`, and it's gone.
-
-### Edit Snippets File
-
-```powershell
-dfca --edit
-```
-
-Opens `snippets.yaml` in VS Code, `$EDITOR`, or Notepad.
+| Protection | How It Works |
+|------------|--------------|
+| 🛡️ **Zero-Injection Preview** | `fzf --preview` receives **only** an integer index `{1}` via a static script (`DFCA.Preview.ps1`) reading a JSON snapshot — raw commands are never shell-expanded when hovering. |
+| 🔐 **DPAPI Encrypted Vault** | Use `--vault` to store sensitive snippets in `data/secrets.yaml.enc`, encrypted with Windows DPAPI (`CurrentUser` scope) so plaintext never touches disk. |
+| 🚨 **Secret Scanner** | `--save` and `--import` detect hardcoded AWS keys, GitHub tokens, Bearer tokens, inline URI credentials, and private keys — warning you to use `{{secret:...}}` or `--vault`. |
+| ⏱️ **Clipboard Auto-Clear** | Commands using secret placeholders or vault entries automatically clear from the clipboard after **30 seconds** (SHA-256 verified so newer clipboard data is never erased). |
+| 💾 **Atomic Writes & Backups** | All YAML edits serialize via `ConvertTo-Yaml`, validate parseability in `.tmp`, write a `.bak` backup, and atomically swap. |
+| 👤 **User-Only Permissions** | `install.ps1` restricts `~/.config/dfca/data/` ACLs to your user account only (`icacls` / `chmod 700`). |
 
 ---
 
-## 📋 Commands
+## 🏗️ Architecture
+
+```mermaid
+flowchart LR
+    A["dfca / Ctrl+G"] --> B["bin/dfca.ps1<br/>Flag Normalizer"]
+    B --> C["bin/dfca-main.ps1<br/>v2 Router"]
+    C --> D["DFCA.Utils + DFCA.State<br/>YAML Packs + Vault + Frecency"]
+    D --> E["DFCA.UI<br/>fzf + Keybindings"]
+    E -->|index only| F["DFCA.Preview.ps1<br/>Safe JSON Preview"]
+    E --> G["Smart & Secret<br/>Placeholders"]
+    G --> H["Clipboard (+30s Clear)<br/>Prompt Inject / Exec"]
+```
+
+---
+
+## 📋 CLI Reference
+
+<details>
+<summary><b>Click to expand all commands & flags</b></summary>
 
 | Command | Description |
 |---------|-------------|
-| `dfca` | Launch fuzzy search and select a command |
+| `dfca [query]` | Fuzzy-search snippets (matches name, category, command, and tags) |
 | `dfca --save` | Interactive save mode |
-| `dfca --save -c "cmd" -n "name"` | Inline save (minimal) |
-| `dfca --save -c "cmd" -n "name" -cat "cat" -t "tags" -d "desc"` | Inline save (full) |
-| `dfca --list` | Show all saved snippets |
-| `dfca --remove` | Select and delete a snippet |
-| `dfca --edit` | Open snippets YAML in your editor |
+| `dfca --save -c "cmd" -n "name"` | Inline save (optional: `-cat`, `-t`, `-d`, `--file`, `--vault`) |
+| `dfca --save-last` | Pre-fill `--save` with the last command from your shell history |
+| `dfca --list` | Print all saved snippets (supports `-cat <name>` and `--no-vault`) |
+| `dfca --remove` | Select and delete a snippet (from any YAML pack or vault) |
+| `dfca --edit` | Open `snippets.yaml` (or `--file <pack.yaml>`) in your editor |
+| `dfca --import <file>` | Validate, secret-scan, and import snippets from a YAML file |
+| `dfca --export <file>` | Export non-vault snippets to a clean, shareable YAML file |
+| `dfca --init-shell` | Install opt-in `Ctrl+G` PSReadLine prompt injection in `$PROFILE` |
+| `dfca --version` / `-v` | Show installed version (`dfca v2.0.0`) |
+| `dfca --help` / `-h` | Show usage help |
 
-### Save Flags
+</details>
 
-| Flag | Alias | Required | Description |
-|------|-------|----------|-------------|
-| `-Command` | `-c` | ✅ | The command string |
-| `-Name` | `-n` | ✅ | Human-readable name |
-| `-Category` | `-cat` | ❌ | Category (default: `general`) |
-| `-Tags` | `-t` | ❌ | Comma-separated tags |
-| `-Description` | `-d` | ❌ | What the command does |
+<details>
+<summary><b>Click to expand snippet YAML format & multi-file packs</b></summary>
 
----
-
-## 📄 Snippet Format
-
-Snippets are stored in `~/.config/dfca/data/snippets.yaml`:
+Snippets live in `~/.config/dfca/data/`. DFCA automatically loads **every `*.yaml` file** in `data/`, so you can organize by pack (e.g., `snippets.yaml`, `docker.yaml`, `work.yaml`):
 
 ```yaml
 - category: docker
   name: Shell into container
   command: "docker exec -it {{container}} /bin/bash"
-  description: "Open interactive bash shell in a running container"
-  tags: [docker, exec, bash]
-
-- category: git
-  name: Interactive rebase
-  command: "git rebase -i HEAD~{{commits}}"
-  description: "Squash or reorder the last N commits"
-  tags: [git, rebase, history]
-
-- category: ssh
-  name: Connect to production
-  command: "ssh {{user}}@{{host}} -p {{port}}"
-  description: "SSH into a remote server"
-  tags: [ssh, remote, server]
+  description: "Open an interactive bash shell inside a running container"
+  tags:
+    - docker
+    - exec
+    - bash
 ```
 
-### Placeholders
-
-Use `{{variable_name}}` anywhere in a command. When you select it, DFCA prompts you for each value:
-
-```
-  ▸ {{container}}: my-api-container
-  ▸ {{port}}: 3000
+Save directly to a specific pack:
+```powershell
+dfca --save --file docker.yaml -c "docker system prune -af" -n "Prune Docker" -cat docker
 ```
 
----
+</details>
 
-## 📁 Project Structure
+<details>
+<summary><b>Click to expand project structure</b></summary>
 
-```
+```text
 ~/.config/dfca/
 ├── bin/
-│   ├── dfca.ps1          # Launcher (PS5/PS7 compatible)
-│   ├── dfca-main.ps1     # Main entry point with CLI routing
-│   └── dfca.cmd           # CMD shim for Windows
+│   ├── dfca.ps1             # Launcher & POSIX flag normalizer (PS5/PS7)
+│   ├── dfca-main.ps1        # v2 CLI entry point & router
+│   └── dfca.cmd             # Windows CMD shim
 ├── modules/
-│   ├── DFCA.Utils.psm1    # Dependency checks & YAML loading
-│   ├── DFCA.UI.psm1       # fzf integration & clipboard
-│   └── DFCA.Snippets.psm1 # Save, list, remove operations
+│   ├── DFCA.Security.psm1   # Secret scanner, ACLs, atomic YAML, DPAPI vault, clipboard timer
+│   ├── DFCA.Utils.psm1      # Dependency checks & YAML/Vault loader
+│   ├── DFCA.State.psm1      # Frecency usage tracking (state.json)
+│   ├── DFCA.UI.psm1         # Safe fzf selector, smart placeholders, cross-platform clipboard
+│   ├── DFCA.Preview.ps1     # Static, injection-safe preview renderer
+│   ├── DFCA.Snippets.psm1   # CRUD, history capture, import/export
+│   └── DFCA.Profile.ps1     # Opt-in Ctrl+G PSReadLine prompt injection
+├── tests/
+│   └── DFCA.Tests.ps1       # Automated Pester test suite
 └── data/
-    └── snippets.yaml      # Your command library
+    ├── snippets.yaml        # Your command library
+    ├── secrets.yaml.enc     # Optional DPAPI encrypted vault
+    └── state.json           # Local frecency stats (kept separate from YAML)
 ```
 
+</details>
+
 ---
 
-## 🔧 How It Works
+## 🧪 Testing & Contributing
 
-```mermaid
-graph LR
-    A[dfca] --> B{Which action?}
-    B -->|default| C[🔍 fzf Search]
-    B -->|--save| D[💾 Save Snippet]
-    B -->|--list| E[📋 List All]
-    B -->|--remove| F[🗑️ Remove]
-    B -->|--edit| G[📝 Open Editor]
+Run the automated Pester test suite before submitting a PR:
 
-    C --> H[Fill Placeholders]
-    H --> I[📋 Copy to Clipboard]
-
-    D --> J{Has -c -n flags?}
-    J -->|Yes| K[Inline Save]
-    J -->|No| L[Interactive Prompts]
+```powershell
+pwsh -NoProfile -Command "Invoke-Pester -Path '.\tests\DFCA.Tests.ps1'"
 ```
 
----
-
-## 🤝 Contributing
-
-1. Fork it
-2. Add your snippets or features
-3. Submit a PR
-
----
-
-## 📜 License
-
-MIT © 2026 [Amine Jameli](https://github.com/aminejameli)
+1. Fork the repository
+2. Create your feature branch (`git checkout -b feat/my-feature`)
+3. Run the Pester test suite
+4. Open a Pull Request
 
 ---
 
 <div align="center">
-<sub>Built with ❤️ for developers who forget commands</sub>
+
+**MIT © 2026 [Amine Jameli](https://github.com/aminejameli)**
+
+<sub>Built with ❤️ for developers who never want to forget a command again</sub>
+
 </div>

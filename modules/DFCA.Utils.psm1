@@ -1,9 +1,9 @@
-<#
+﻿<#
 .SYNOPSIS
-    DFCA Utility module — dependency checks and YAML loading.
+    DFCA Utility module — dependency checks and YAML/Vault loading.
 .DESCRIPTION
     Provides helper functions for verifying external dependencies (fzf, powershell-yaml)
-    and loading the snippet library from YAML files.
+    and loading the snippet library from YAML files and the optional DPAPI vault.
 #>
 
 # ── Public Functions ──────────────────────────────────────────
@@ -17,27 +17,31 @@ function Test-DFCADependency {
     [OutputType([bool])]
     param()
 
-    # Refresh PATH from environment in case it was recently updated
-    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-
     $fzf = Get-Command fzf -ErrorAction SilentlyContinue
 
-    # If not found on PATH, check known install locations
-    if (-not $fzf) {
-        $knownPaths = @(
-            "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\fzf\fzf.exe"
-            "$env:LOCALAPPDATA\Microsoft\WinGet\Links\fzf.exe"
-            "$env:ProgramFiles\fzf\fzf.exe"
-            "$env:USERPROFILE\scoop\shims\fzf.exe"
-            "$env:ChocolateyInstall\bin\fzf.exe"
-        )
+    # Refresh PATH and check known Windows install locations only if not already found
+    if (-not $fzf -and ($IsWindows -or ($PSVersionTable.PSEdition -eq 'Desktop'))) {
+        $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+        $userPath    = [Environment]::GetEnvironmentVariable('Path', 'User')
+        $env:Path    = "$machinePath;$userPath"
+        $fzf = Get-Command fzf -ErrorAction SilentlyContinue
 
-        foreach ($path in $knownPaths) {
-            if (Test-Path $path) {
-                $fzfDir = Split-Path $path -Parent
-                $env:Path += ";$fzfDir"
-                $fzf = Get-Command fzf -ErrorAction SilentlyContinue
-                break
+        if (-not $fzf) {
+            $knownPaths = @(
+                "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\fzf\fzf.exe"
+                "$env:LOCALAPPDATA\Microsoft\WinGet\Links\fzf.exe"
+                "$env:ProgramFiles\fzf\fzf.exe"
+                "$env:USERPROFILE\scoop\shims\fzf.exe"
+                "$env:ChocolateyInstall\bin\fzf.exe"
+            )
+
+            foreach ($path in $knownPaths) {
+                if ($path -and (Test-Path $path)) {
+                    $fzfDir = Split-Path $path -Parent
+                    $env:Path += ";$fzfDir"
+                    $fzf = Get-Command fzf -ErrorAction SilentlyContinue
+                    break
+                }
             }
         }
     }
@@ -62,23 +66,48 @@ function Test-DFCADependency {
 function Install-DFCAYamlModule {
     <#
     .SYNOPSIS
-        Ensures the powershell-yaml module is available; installs it if missing.
+        Ensures the powershell-yaml module is available; prompts before installing if missing.
     #>
     [CmdletBinding()]
     [OutputType([bool])]
-    param()
+    param(
+        [switch]$AutoApprove
+    )
+
+    # Fast path: already loaded or directly importable without expensive ListAvailable scan
+    if (Get-Module -Name powershell-yaml) {
+        return $true
+    }
+
+    try {
+        Import-Module powershell-yaml -ErrorAction Stop
+        return $true
+    }
+    catch {
+        Write-Verbose "[DFCA] powershell-yaml not immediately importable, checking installed modules..."
+    }
 
     if (Get-Module -ListAvailable -Name powershell-yaml) {
-        Write-Verbose "[DFCA] powershell-yaml module is already installed."
         Import-Module powershell-yaml -ErrorAction Stop
         return $true
     }
 
-    Write-Host "[DFCA] Installing powershell-yaml module..." -ForegroundColor Yellow
+    if (-not $AutoApprove) {
+        Write-Host ""
+        Write-Host "  ⚠  Required PowerShell module 'powershell-yaml' (>= 0.4.0) is not installed." -ForegroundColor Yellow
+        Write-Host "  Install from PowerShell Gallery for CurrentUser? [Y/n]: " -NoNewline -ForegroundColor Cyan
+        $ans = Read-Host
+        if ($ans -and $ans -notmatch '^(?i)y(es)?$') {
+            Write-Host "  ❌ Cancelled. Install manually with: Install-Module powershell-yaml -Scope CurrentUser" -ForegroundColor Red
+            return $false
+        }
+    }
+
+    Write-Host "  ⏳ Installing powershell-yaml (>= 0.4.0)..." -ForegroundColor Yellow
     try {
-        Install-Module -Name powershell-yaml -Scope CurrentUser -Force -AllowClobber -ErrorAction Stop
+        Install-Module -Name powershell-yaml -MinimumVersion 0.4.0 -Scope CurrentUser -Force -AllowClobber -ErrorAction Stop
         Import-Module powershell-yaml -ErrorAction Stop
-        Write-Host "[DFCA] powershell-yaml installed successfully." -ForegroundColor Green
+        Write-Host "  ✅ powershell-yaml installed successfully." -ForegroundColor Green
         return $true
     }
     catch {
@@ -87,60 +116,87 @@ function Install-DFCAYamlModule {
     }
 }
 
+function ConvertTo-DFCASnippetObject {
+    <#
+    .SYNOPSIS
+        Normalizes a raw YAML dictionary item into a DFCA snippet PSCustomObject.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Item,
+        [Parameter(Mandatory)][string]$Source,
+        [bool]$IsSecret = $false
+    )
+
+    $cat  = [string]($Item['category'])
+    $nm   = [string]($Item['name'])
+    $cmd  = [string]($Item['command'])
+    $desc = [string]($Item['description'])
+    $tgs  = $Item['tags']
+
+    $tagArr = if ($tgs -is [System.Collections.IEnumerable] -and $tgs -isnot [string]) {
+        @($tgs | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' })
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace([string]$tgs)) {
+        @(([string]$tgs -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    }
+    else {
+        @()
+    }
+
+    return [PSCustomObject]@{
+        Category    = if ($cat)  { $cat }  else { 'general' }
+        Name        = if ($nm)   { $nm }   else { 'Unnamed' }
+        Command     = if ($cmd)  { $cmd }  else { '' }
+        Description = if ($desc) { $desc } else { '' }
+        Tags        = ($tagArr -join ', ')
+        TagsList    = $tagArr
+        Source      = $Source
+        IsSecret    = $IsSecret
+    }
+}
+
 function Get-DFCASnippets {
     <#
     .SYNOPSIS
-        Loads and parses all YAML snippet files from the data directory.
+        Loads and parses all YAML snippet files (and optional encrypted vault) from the data directory.
     .PARAMETER DataPath
         Path to the directory containing YAML snippet files.
+    .PARAMETER IncludeVault
+        Whether to include snippets from secrets.yaml.enc (default: $true).
+    .PARAMETER Category
+        Optional category filter (case-insensitive).
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string]$DataPath
+        [string]$DataPath,
+
+        [bool]$IncludeVault = $true,
+
+        [string]$Category = ''
     )
 
     if (-not (Test-Path $DataPath)) {
-        Write-Error "[DFCA] Data directory not found: $DataPath"
+        Write-Verbose "[DFCA] Data directory not found: $DataPath"
         return @()
     }
 
-    $yamlFiles = @(Get-ChildItem -Path $DataPath -Filter "*.yaml" -File -ErrorAction SilentlyContinue)
-    if ($yamlFiles.Count -eq 0) {
-        Write-Error "[DFCA] No .yaml files found in: $DataPath"
-        return @()
-    }
+    $allSnippets = [System.Collections.Generic.List[PSCustomObject]]::new()
 
-    $allSnippets = [System.Collections.ArrayList]::new()
-
+    $yamlFiles = @(Get-ChildItem -Path $DataPath -Filter '*.yaml' -File -ErrorAction SilentlyContinue | Sort-Object Name)
     foreach ($file in $yamlFiles) {
         try {
             $content = Get-Content -Path $file.FullName -Raw -ErrorAction Stop
-            $parsed  = ConvertFrom-Yaml -Yaml $content -ErrorAction Stop
+            if ([string]::IsNullOrWhiteSpace($content)) { continue }
 
-            # ConvertFrom-Yaml returns a generic List — enumerate it
-            foreach ($item in $parsed) {
-                # Items are OrderedDictionaries — use bracket notation
-                $cat  = [string]($item['category'])
-                $nm   = [string]($item['name'])
-                $cmd  = [string]($item['command'])
-                $desc = [string]($item['description'])
-                $tgs  = $item['tags']
-                $tagStr = if ($tgs -is [System.Collections.IEnumerable] -and $tgs -isnot [string]) {
-                    ($tgs | ForEach-Object { [string]$_ }) -join ', '
-                } else {
-                    [string]$tgs
-                }
+            $parsed = ConvertFrom-Yaml -Yaml $content -ErrorAction Stop
+            if ($null -eq $parsed) { continue }
 
-                $snippet = [PSCustomObject]@{
-                    Category    = if ($cat)  { $cat }  else { 'Uncategorized' }
-                    Name        = if ($nm)   { $nm }   else { 'Unnamed' }
-                    Command     = if ($cmd)  { $cmd }  else { '' }
-                    Description = if ($desc) { $desc } else { '' }
-                    Tags        = $tagStr
-                    Source      = $file.Name
-                }
-                [void]$allSnippets.Add($snippet)
+            foreach ($item in @($parsed)) {
+                if ($null -eq $item) { continue }
+                $snippet = ConvertTo-DFCASnippetObject -Item $item -Source $file.Name -IsSecret $false
+                $allSnippets.Add($snippet)
             }
 
             Write-Verbose "[DFCA] Loaded snippets from $($file.Name)"
@@ -150,13 +206,29 @@ function Get-DFCASnippets {
         }
     }
 
-    Write-Verbose "[DFCA] Total snippets loaded: $($allSnippets.Count)"
-    return $allSnippets.ToArray()
+    # Load encrypted vault if present and requested
+    if ($IncludeVault -and (Get-Command Unprotect-DFCAVault -ErrorAction SilentlyContinue)) {
+        $vaultItems = @(Unprotect-DFCAVault -DataPath $DataPath)
+        foreach ($item in $vaultItems) {
+            if ($null -eq $item) { continue }
+            $snippet = ConvertTo-DFCASnippetObject -Item $item -Source 'secrets.yaml.enc' -IsSecret $true
+            $allSnippets.Add($snippet)
+        }
+    }
+
+    $result = $allSnippets.ToArray()
+    if (-not [string]::IsNullOrWhiteSpace($Category)) {
+        $result = @($result | Where-Object { $_.Category -ieq $Category })
+    }
+
+    Write-Verbose "[DFCA] Total snippets loaded: $($result.Count)"
+    return $result
 }
 
 # ── Module Export ─────────────────────────────────────────────
 Export-ModuleMember -Function @(
     'Test-DFCADependency'
     'Install-DFCAYamlModule'
+    'ConvertTo-DFCASnippetObject'
     'Get-DFCASnippets'
 )
